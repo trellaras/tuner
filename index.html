@@ -1,161 +1,203 @@
 <!DOCTYPE html>
-<html>
+<html lang="el">
 <head>
-    <title>Moving Metaballs - JohnKaL</title>
-    <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Liquid Metaballs - Raymarching</title>
     <style>
-        body { background-color: #000; margin: 0; overflow: hidden; }
-        canvas { display: block; }
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        .back-link {
+            position: absolute; top: 20px; left: 20px; z-index: 10;
+            color: #fff; text-decoration: none; background: rgba(255,255,255,0.1);
+            padding: 8px 16px; border-radius: 20px; backdrop-filter: blur(8px);
+            border: 1px solid rgba(255,255,255,0.2); font-size: 14px;
+        }
     </style>
 </head>
 <body>
-    <a href="https://trellaras.github.io/home/" style="color: white; text-decoration: none; position: absolute; top: 16px; left: 16px;">← Back to Main</a>
-
+    <a href="https://trellaras.github.io/home/" class="back-link">← Back to Main</a>
     <canvas id="canvas"></canvas>
 
-    <script type="text/javascript">
-        async function main() {
-            let pyodide = await loadPyodide();
-            const pythonCode = `
-import math
-import random
-from js import document, window
+    <!-- Raymarching Fragment Shader -->
+    <script id="fs" type="x-shader/x-fragment">#version 300 es
+        precision highp float;
+        out vec4 fragColor;
 
-class Ball:
-    def __init__(self, x, y, size):
-        self.pos = complex(x, y)
-        # Random movement speed
-        self.vel = complex(random.uniform(-2, 2), random.uniform(-2, 2))
-        self.size = size
-        self.pos0 = 0j
-        self.edgePos = 0j
-        self.tracking = True
+        uniform vec2 u_resolution;
+        uniform float u_time;
+        uniform vec3 u_balls[5]; // x, y, z, radius
 
-    def move(self, width, height):
-        self.pos += self.vel
-        # Bounce off edges
-        if self.pos.real < 50 or self.pos.real > width - 50:
-            self.vel = complex(-self.vel.real, self.vel.imag)
-        if self.pos.imag < 50 or self.pos.imag > height - 50:
-            self.vel = complex(self.vel.real, -self.vel.imag)
+        #define MAX_STEPS 80
+        #define MAX_DIST 20.0
+        #define SURF_DIST 0.002
 
-class MetaballSystem:
-    def __init__(self, balls, goo, threshold):
-        self.balls = balls
-        self.goo = goo
-        self.threshold = threshold
-        self.minSize = min([ball.size for ball in balls])
-
-    def calcForce(self, pos):
-        force = 0
-        for ball in self.balls:
-            dist_sq = (ball.pos.real - pos.real)**2 + (ball.pos.imag - pos.imag)**2
-            if dist_sq == 0: return 10000
-            force += ball.size / (dist_sq**(self.goo/2))
-        return force
-
-    def calcNormal(self, pos):
-        np = 0j
-        for ball in self.balls:
-            dist = abs(ball.pos - pos)
-            if dist == 0: continue
-            div = dist**(2 + self.goo)
-            np += -self.goo * ball.size * (ball.pos - pos) / div
-        return np / abs(np) if abs(np) != 0 else 1j
-
-    def calcTangent(self, pos):
-        np = self.calcNormal(pos)
-        return complex(-np.imag, np.real)
-
-    def stepOnceTowardsBorder(self, pos):
-        force = self.calcForce(pos)
-        np = self.calcNormal(pos)
-        # Prevent math errors if force is 0
-        if force < 1e-9: return (pos, force)
-        stepsize = (self.minSize / self.threshold)**(1 / self.goo) - \
-                   (self.minSize / force)**(1 / self.goo) + 0.01
-        return (pos + np * stepsize, force)
-
-    def trackTheBorder(self, pos):
-        force = 9999999
-        tries = 0
-        while force > self.threshold and tries < 10:
-            pos, force = self.stepOnceTowardsBorder(pos)
-            tries += 1
-        return pos
-
-def rungeKutta2(pos, h, func):
-    return pos + h * func(pos + func(pos) * h / 2)
-
-# Setup
-canvas = document.getElementById("canvas")
-ctx = canvas.getContext("2d")
-w = window.innerWidth
-h = window.innerHeight
-canvas.width = w
-canvas.height = h
-
-balls = [Ball(random.randint(100, w-100), random.randint(100, h-100), random.randint(3, 6)) for _ in range(5)]
-mbs = MetaballSystem(balls, goo=2.0, threshold=0.0004)
-
-def update_and_draw(mouse_x, mouse_y):
-    ctx.fillStyle = "rgba(0, 0, 0, 0.3)" # Fade effect
-    ctx.fillRect(0, 0, w, h)
-    
-    # First ball follows mouse, others move alone
-    balls[0].pos = complex(mouse_x, mouse_y)
-    for b in balls[1:]:
-        b.move(w, h)
-    
-    step = 18
-    ctx.strokeStyle = "#00d2ff"
-    ctx.lineWidth = 3
-    
-    for ball in balls:
-        ball.pos0 = mbs.trackTheBorder(ball.pos + (ball.size * 10 * 1j))
-        ball.edgePos = ball.pos0
-        ball.tracking = True
-
-    loopIndex = 0
-    # Limit loop to prevent freezing
-    while loopIndex < 100:
-        loopIndex += 1
-        any_tracking = False
-        for ball in balls:
-            if not ball.tracking: continue
-            any_tracking = True
-            
-            old_pos = ball.edgePos
-            ball.edgePos = rungeKutta2(ball.edgePos, step, mbs.calcTangent)
-            ball.edgePos, _ = mbs.stepOnceTowardsBorder(ball.edgePos)
-
-            ctx.beginPath()
-            ctx.moveTo(old_pos.real, old_pos.imag)
-            ctx.lineTo(ball.edgePos.real, ball.edgePos.imag)
-            ctx.stroke()
-
-            for ob in balls:
-                if (ob is not ball or loopIndex > 5) and abs(ob.pos0 - ball.edgePos) < step * 1.2:
-                    ball.tracking = False
-        if not any_tracking: break
-`;
-
-            await pyodide.runPythonAsync(pythonCode);
-            const update = pyodide.globals.get('update_and_draw');
-
-            let mouseX = 400, mouseY = 300;
-            window.addEventListener('mousemove', (e) => {
-                mouseX = e.clientX;
-                mouseY = e.clientY;
-            });
-
-            function tick() {
-                update(mouseX, mouseY);
-                requestAnimationFrame(tick);
-            }
-            tick();
+        // Smooth Minimum για ένωση 3D σχημάτων (Liquid effect)
+        float smin(float a, float b, float k) {
+            float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+            return mix(b, a, h) - k * h * (1.0 - h);
         }
-        main();
+
+        // Signed Distance Function (SDF) για μεμονωμένη σφαίρα
+        float sdSphere(vec3 p, vec3 center, float r) {
+            return length(p - center) - r;
+        }
+
+        // Η συνάρτηση που περιγράφει ολόκληρη τη σκηνή
+        float map(vec3 p) {
+            float d = sdSphere(p, u_balls[0], 0.6);
+            
+            for (int i = 1; i < 5; i++) {
+                float dBall = sdSphere(p, u_balls[i], 0.45);
+                d = smin(d, dBall, 0.55); // k = 0.55 ορίζει την «κολλητικότητα»
+            }
+            return d;
+        }
+
+        // Υπολογισμός Normal (κάθετου διανύσματος) στην επιφάνεια
+        vec3 calcNormal(vec3 p) {
+            float d = map(p);
+            vec2 e = vec2(0.001, 0.0);
+            vec3 n = d - vec3(
+                map(p - e.xyy),
+                map(p - e.yxy),
+                map(p - e.yyx)
+            );
+            return normalize(n);
+        }
+
+        // Ψευδο-περιβάλλον για αντανακλάσεις (Fake Environment Map)
+        vec3 getReflection(vec3 rd) {
+            float t = rd.y * 0.5 + 0.5;
+            vec3 sky = mix(vec3(0.05, 0.05, 0.15), vec3(0.0, 0.6, 1.0), t);
+            vec3 accent = vec3(1.0, 0.2, 0.5) * pow(max(0.0, dot(rd, vec3(0.5, 0.8, -0.3))), 4.0);
+            return sky + accent;
+        }
+
+        void main() {
+            vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution.xy) / u_resolution.y;
+
+            // Camera Setup
+            vec3 ro = vec3(0.0, 0.0, -5.0); // Camera Origin
+            vec3 rd = normalize(vec3(uv, 1.2)); // Ray Direction
+
+            // Raymarching Loop
+            float dO = 0.0;
+            vec3 p;
+            for (int i = 0; i < MAX_STEPS; i++) {
+                p = ro + rd * dO;
+                float dS = map(p);
+                dO += dS;
+                if (dS < SURF_DIST || dO > MAX_DIST) break;
+            }
+
+            // Render Background
+            vec3 col = mix(vec3(0.02, 0.02, 0.05), vec3(0.1, 0.12, 0.2), length(uv));
+
+            // Render Liquid Object (αν η αχτίδα βρει επιφάνεια)
+            if (dO < MAX_DIST) {
+                vec3 n = calcNormal(p);
+                vec3 lightDir = normalize(vec3(1.0, 2.0, -1.5));
+                
+                // Lighting Components
+                float diff = max(0.0, dot(n, lightDir));
+                vec3 refDir = reflect(rd, n);
+                float spec = pow(max(0.0, dot(refDir, lightDir)), 32.0); // Shiny highlight
+                
+                // Fresnel effect (εντονότερες αντανακλάσεις στις άκρες)
+                float fresnel = pow(1.0 - max(0.0, dot(-rd, n)), 3.0);
+                
+                // Material Colors
+                vec3 baseColor = vec3(0.05, 0.1, 0.2); // Chrome/Liquid Mercury base
+                vec3 envReflect = getReflection(refDir);
+                
+                // Composition
+                col = mix(baseColor, envReflect, 0.6 + fresnel * 0.4);
+                col += vec3(1.0) * spec * 0.8; // Specular Highlight
+                col += vec3(0.0, 0.8, 1.0) * diff * 0.3; // Tinted Diffuse
+            }
+
+            // Gamma Correction
+            col = pow(col, vec3(0.4545));
+            fragColor = vec4(col, 1.0);
+        }
+    </script>
+
+    <!-- Vertex Shader -->
+    <script id="vs" type="x-shader/x-vertex">#version 300 es
+        in vec2 a_position;
+        void main() {
+            gl_Position = vec4(a_position, 0.0, 1.0);
+        }
+    </script>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const gl = canvas.getContext('webgl2');
+
+        if (!gl) alert("WebGL 2 not supported!");
+
+        function compileShader(type, source) {
+            const s = gl.createShader(type);
+            gl.shaderSource(s, source);
+            gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+            return s;
+        }
+
+        const program = gl.createProgram();
+        gl.attachShader(program, compileShader(gl.VERTEX_SHADER, document.getElementById('vs').text));
+        gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, document.getElementById('fs').text));
+        gl.linkProgram(program);
+
+        const posBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+
+        const posLoc = gl.getAttribLocation(program, "a_position");
+        const resLoc = gl.getUniformLocation(program, "u_resolution");
+        const timeLoc = gl.getUniformLocation(program, "u_time");
+        const ballsLoc = gl.getUniformLocation(program, "u_balls");
+
+        let mouse = { x: 0, y: 0 };
+        window.addEventListener('mousemove', e => {
+            mouse.x = (e.clientX / window.innerWidth - 0.5) * 4.0;
+            mouse.y = -(e.clientY / window.innerHeight - 0.5) * 2.5;
+        });
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        function render(t) {
+            t *= 0.001;
+
+            // 3D Θέσεις των Metaballs στον χώρο (x, y, z)
+            const balls = [
+                mouse.x, mouse.y, 0.0, // Ακολουθεί το ποντίκι
+                Math.sin(t * 1.2) * 1.5, Math.cos(t * 0.9) * 0.8, Math.sin(t) * 0.5,
+                Math.cos(t * 0.8) * 1.2, Math.sin(t * 1.5) * 1.0, Math.cos(t * 1.1) * 0.5,
+                Math.sin(t * 0.5) * 1.8, Math.sin(t * 0.7) * 0.5, Math.sin(t * 1.3) * 0.8,
+                Math.cos(t * 1.4) * 0.9, Math.cos(t * 0.4) * 1.2, Math.sin(t * 0.8) * 0.4
+            ];
+
+            gl.useProgram(program);
+            gl.enableVertexAttribArray(posLoc);
+            gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+            gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+            gl.uniform2f(resLoc, canvas.width, canvas.height);
+            gl.uniform1f(timeLoc, t);
+            gl.uniform3fv(ballsLoc, new Float32Array(balls));
+
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+            requestAnimationFrame(render);
+        }
+        requestAnimationFrame(render);
     </script>
 </body>
 </html>
